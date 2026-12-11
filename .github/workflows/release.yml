@@ -80,19 +80,38 @@ jobs:
           ASSET: ${{ steps.ver.outputs.asset }}
         run: |
           set -euo pipefail
+          umask 077
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/fastverk-signing.XXXXXXXX")"
+          trap 'rm -rf "$signing_dir"' EXIT
+          export CERT_PW
           KC="$RUNNER_TEMP/fastverk-signing.keychain-db"
           security create-keychain -p "$KEYCHAIN_PW" "$KC"
           security set-keychain-settings -lut 21600 "$KC"
           security unlock-keychain -p "$KEYCHAIN_PW" "$KC"
-          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$CERT_PW" -T /usr/bin/codesign
+          echo "$CERT_P12" | base64 --decode > "$signing_dir/cert.p12"
+          if ! security import "$signing_dir/cert.p12" -k "$KC" -P "$CERT_PW" -T /usr/bin/codesign; then
+            # Keychain rejects some PKCS#12 exports from newer OpenSSL versions.
+            # Repackage the identity for Keychain and keep the intermediate key encrypted.
+            openssl_bin="$(brew --prefix openssl@3)/bin/openssl"
+            if [[ ! -x "$openssl_bin" ]]; then
+              brew install openssl@3
+            fi
+            "$openssl_bin" pkcs12 -in "$signing_dir/cert.p12" -nocerts \
+              -passin env:CERT_PW -passout env:CERT_PW -out "$signing_dir/key.pem"
+            "$openssl_bin" pkcs12 -in "$signing_dir/cert.p12" -nokeys \
+              -passin env:CERT_PW -out "$signing_dir/certs.pem"
+            "$openssl_bin" pkcs12 -export -inkey "$signing_dir/key.pem" \
+              -in "$signing_dir/certs.pem" -passin env:CERT_PW -passout env:CERT_PW \
+              -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 \
+              -out "$signing_dir/keychain.p12"
+            security import "$signing_dir/keychain.p12" -k "$KC" -P "$CERT_PW" -T /usr/bin/codesign
+          fi
           security list-keychains -d user -s "$KC" "$(security default-keychain | tr -d ' "')"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PW" "$KC"
-          echo "$AC_KEY" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          echo "$AC_KEY" | base64 --decode > "$signing_dir/AuthKey.p8"
           bash tools/macos/sign_notarize.sh \
             "out/fastverk.app" "$ASSET" "$IDENTITY" \
-            --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$AC_KEY_ID" --issuer "$AC_ISSUER"
-          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
+            --key "$signing_dir/AuthKey.p8" --key-id "$AC_KEY_ID" --issuer "$AC_ISSUER"
 
       - name: ad-hoc .dmg
         if: ${{ env.HAS_SIGNING != 'true' }}
