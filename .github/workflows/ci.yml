@@ -60,12 +60,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.detect.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
+    # LLVM 20's Linux linker requires libxml2.so.2, available on Ubuntu 24.04.
+    runs-on: ${{ matrix.module == 'fvkit' && matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     defaults:
       run:
         working-directory: ${{ matrix.module }}
     steps:
       - uses: actions/checkout@v4
+      - name: Install LLVM linker runtime
+        if: matrix.module == 'fvkit' && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxml2
       - uses: bazel-contrib/setup-bazel@0.10.0
         if: matrix.bazel != ''
         with:

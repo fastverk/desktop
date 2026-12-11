@@ -12,7 +12,8 @@ use crate::Result;
 use anyhow::Context;
 
 /// App release repo (owner/name) the updater watches.
-const RELEASE_REPO: &str = "fastverk/fastverk-app";
+const RELEASE_REPO: &str = "fastverk/desktop";
+const RELEASE_TAG_PREFIX: &str = "fastverk-app/v";
 
 /// Result of an update check.
 pub struct UpdateInfo {
@@ -97,34 +98,15 @@ pub fn check() -> Result<UpdateInfo> {
         .json()
         .context("parse releases JSON")?;
 
-    // Newest non-draft release (the array is newest-first).
-    let Some(rel) = json
-        .as_array()
-        .and_then(|rels| rels.iter().find(|r| !r["draft"].as_bool().unwrap_or(false)))
-    else {
+    let Some((latest, rel, dmg)) = macos_release(&json) else {
         return Ok(no_update());
     };
-
-    let latest = rel["tag_name"]
+    let latest = latest.to_string();
+    let url = dmg["browser_download_url"]
         .as_str()
-        .unwrap_or("")
-        .trim_start_matches('v')
-        .to_string();
-    // The .dmg asset: capture both its browser URL (display) and its API
-    // URL (the authenticated-download path for the private repo).
-    let dmg = rel["assets"].as_array().and_then(|assets| {
-        assets
-            .iter()
-            .find(|a| a["name"].as_str().unwrap_or("").ends_with(".dmg"))
-    });
-    let url = dmg
-        .and_then(|a| a["browser_download_url"].as_str())
         .unwrap_or_default()
         .to_string();
-    let asset_api_url = dmg
-        .and_then(|a| a["url"].as_str())
-        .unwrap_or_default()
-        .to_string();
+    let asset_api_url = dmg["url"].as_str().unwrap_or_default().to_string();
     let notes = rel["body"].as_str().unwrap_or("").to_string();
 
     Ok(UpdateInfo {
@@ -139,6 +121,42 @@ pub fn check() -> Result<UpdateInfo> {
         asset_api_url,
         notes,
     })
+}
+
+/// Select the newest stable macOS distribution from Desktop's shared release feed.
+fn macos_release(
+    releases: &serde_json::Value,
+) -> Option<(&str, &serde_json::Value, &serde_json::Value)> {
+    releases
+        .as_array()?
+        .iter()
+        .filter_map(|release| {
+            if release["draft"].as_bool().unwrap_or(false)
+                || release["prerelease"].as_bool().unwrap_or(false)
+            {
+                return None;
+            }
+            let version = release["tag_name"]
+                .as_str()?
+                .strip_prefix(RELEASE_TAG_PREFIX)?;
+            let numeric_version: Vec<u64> = version
+                .split('.')
+                .map(str::parse)
+                .collect::<std::result::Result<_, _>>()
+                .ok()?;
+            if numeric_version.len() != 3 {
+                return None;
+            }
+            let asset = release["assets"].as_array()?.iter().find(|asset| {
+                asset["name"]
+                    .as_str()
+                    .is_some_and(|name| name.ends_with(".dmg"))
+                    && asset["url"].as_str().is_some_and(|url| !url.is_empty())
+            })?;
+            Some((numeric_version, version, release, asset))
+        })
+        .max_by(|left, right| left.0.cmp(&right.0))
+        .map(|(_, version, release, asset)| (version, release, asset))
 }
 
 /// Download the latest release `.dmg` and install it in place. This is the
@@ -276,9 +294,8 @@ fn is_newer(latest: &str, current: &str) -> bool {
     if latest.is_empty() {
         return false;
     }
-    let parse = |v: &str| -> Option<Vec<u64>> {
-        v.split('.').map(|p| p.parse::<u64>().ok()).collect()
-    };
+    let parse =
+        |v: &str| -> Option<Vec<u64>> { v.split('.').map(|p| p.parse::<u64>().ok()).collect() };
     match (parse(latest), parse(current)) {
         (Some(l), Some(c)) => l > c,
         _ => latest != current,
@@ -287,7 +304,26 @@ fn is_newer(latest: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{is_newer, macos_release};
+    use serde_json::json;
+
+    #[test]
+    fn selects_latest_stable_desktop_dmg() {
+        let dmg = json!([{"name":"fastverk.dmg", "url":"https://api.github.com/repos/fastverk/desktop/releases/assets/42"}]);
+        let releases = json!([
+            {"tag_name":"fvkit/v1.0.0", "assets":dmg},
+            {"tag_name":"fastverk-app/ios-v9.0.0", "assets":dmg},
+            {"tag_name":"fastverk-app/v2.0.0", "prerelease":true, "assets":dmg},
+            {"tag_name":"fastverk-app/v1.0.0", "draft":true, "assets":dmg},
+            {"tag_name":"fastverk-app/v0.1.0", "assets":[]},
+            {"tag_name":"fastverk-app/v0.0.9", "assets":dmg},
+            {"tag_name":"fastverk-app/v0.0.10", "assets":dmg}
+        ]);
+        let (version, _, asset) = macos_release(&releases).unwrap();
+        assert_eq!(version, "0.0.10");
+        assert_eq!(asset, &dmg[0]);
+        assert!(macos_release(&json!([{"tag_name":"fvkit/v1.0.0", "assets":dmg}])).is_none());
+    }
 
     #[test]
     fn version_compare() {
