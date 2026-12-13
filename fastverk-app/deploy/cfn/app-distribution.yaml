@@ -23,12 +23,9 @@ Parameters:
     Description: The pre-existing GitHub Actions OIDC provider ARN.
   SubjectClaim:
     Type: String
-    Default: "repo:fastverk/desktop:ref:refs/tags/*"
+    Default: "repo:fastverk/desktop:ref:refs/tags/fastverk-app/v*"
     Description: >
-      The GitHub OIDC `sub` this role trusts. Scoped to this vehicle's tag
-      pushes (`fastverk-app/v*` macOS, later `ios-v*` if lifted) — not
-      arbitrary branches. The live role still trusts the retired
-      `fastverk/fastverk-app` remote until this stack is updated.
+      The GitHub OIDC subject for Desktop macOS release tags.
 
 Resources:
   CdnPushRole:

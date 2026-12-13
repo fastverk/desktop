@@ -56,6 +56,7 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}"
           version="${tag##*/}"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "asset=fastverk-${version}.dmg" >> "$GITHUB_OUTPUT"
 
@@ -65,7 +66,12 @@ jobs:
         run: |
           bazel build --stamp //tools/macos:fastverk_app
           mkdir -p out && tar -C out -xf bazel-bin/tools/macos/fastverk_app.tar
-          test -d out/fastverk.app
+          plist=out/fastverk.app/Contents/Info.plist
+          version="${FASTVERK_RELEASE_VERSION#v}"
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            /usr/libexec/PlistBuddy -c "Set :$key $version" "$plist"
+            test "$(/usr/libexec/PlistBuddy -c "Print :$key" "$plist")" = "$version"
+          done
 
       - name: sign + notarize + dmg
         if: ${{ env.HAS_SIGNING == 'true' }}
@@ -117,7 +123,9 @@ jobs:
         if: ${{ env.HAS_SIGNING != 'true' }}
         env:
           ASSET: ${{ steps.ver.outputs.asset }}
-        run: hdiutil create -volname fastverk -srcfolder out/fastverk.app -ov -format UDZO "$ASSET"
+        run: |
+          codesign --force --sign - out/fastverk.app
+          hdiutil create -volname fastverk -srcfolder out/fastverk.app -ov -format UDZO "$ASSET"
 
       - name: publish GitHub Release
         env:
@@ -130,17 +138,12 @@ jobs:
             --title "fastverk ${VERSION}" \
             --generate-notes
 
-      # Live IAM still trusts `repo:fastverk/fastverk-app:ref:refs/tags/*`
-      # until that stack is updated. A failure here must not drop the GitHub
-      # Release — that is the install path (`install.sh` + gh release).
       - name: assume the CDN push role (OIDC)
-        continue-on-error: true
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::042825952740:role/fastverk-app-cdn-push
           aws-region: us-east-1
       - name: publish to static.fastverk.com
-        continue-on-error: true
         env:
           BUCKET: fastverk-static-assets-042825952740
           DIST: E1DTPC9TYC7JTS
@@ -157,4 +160,4 @@ jobs:
             --content-type "text/html; charset=utf-8" \
             --cache-control "public,max-age=300"
           aws cloudfront create-invalidation --distribution-id "$DIST" \
-            --paths "/apps/macos/fastverk-latest.dmg" "/apps/index.html"
+            --paths "/apps/macos/$ASSET" "/apps/macos/fastverk-latest.dmg" "/apps/index.html"
