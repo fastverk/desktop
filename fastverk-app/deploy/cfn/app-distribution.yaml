@@ -11,21 +11,29 @@ Description: >
 Parameters:
   StaticBucket:
     Type: String
-    Default: fastverk-static-assets-042825952740
-    Description: The static.fastverk.com origin bucket (managed elsewhere).
+    Default: ""
+    Description: >
+      The static.fastverk.com origin bucket (managed elsewhere). Empty means
+      fastverk-static-assets-<this stack's account id>.
   DistributionId:
     Type: String
     Default: E1DTPC9TYC7JTS
     Description: The static.fastverk.com CloudFront distribution id.
   OidcProviderArn:
     Type: String
-    Default: arn:aws:iam::042825952740:oidc-provider/token.actions.githubusercontent.com
-    Description: The pre-existing GitHub Actions OIDC provider ARN.
+    Default: ""
+    Description: >
+      The pre-existing GitHub Actions OIDC provider ARN. Empty means the
+      token.actions.githubusercontent.com provider in this stack's account.
   SubjectClaim:
     Type: String
     Default: "repo:fastverk/desktop:ref:refs/tags/fastverk-app/v*"
     Description: >
       The GitHub OIDC subject for Desktop macOS release tags.
+
+Conditions:
+  DefaultBucket: !Equals [!Ref StaticBucket, ""]
+  DefaultOidcProvider: !Equals [!Ref OidcProviderArn, ""]
 
 Resources:
   CdnPushRole:
@@ -39,7 +47,10 @@ Resources:
         Statement:
           - Effect: Allow
             Principal:
-              Federated: !Ref OidcProviderArn
+              Federated: !If
+                - DefaultOidcProvider
+                - !Sub "arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+                - !Ref OidcProviderArn
             Action: sts:AssumeRoleWithWebIdentity
             Condition:
               StringEquals:
@@ -55,7 +66,10 @@ Resources:
                 Effect: Allow
                 Action:
                   - s3:PutObject
-                Resource: !Sub "arn:aws:s3:::${StaticBucket}/apps/*"
+                Resource: !If
+                  - DefaultBucket
+                  - !Sub "arn:aws:s3:::fastverk-static-assets-${AWS::AccountId}/apps/*"
+                  - !Sub "arn:aws:s3:::${StaticBucket}/apps/*"
               - Sid: InvalidateCdn
                 Effect: Allow
                 Action:

@@ -141,11 +141,11 @@ jobs:
       - name: assume the CDN push role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::042825952740:role/fastverk-app-cdn-push
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/fastverk-app-cdn-push
           aws-region: us-east-1
       - name: publish to static.fastverk.com
         env:
-          BUCKET: fastverk-static-assets-042825952740
+          BUCKET: fastverk-static-assets-${{ vars.AWS_ACCOUNT_ID }}
           DIST: E1DTPC9TYC7JTS
           ASSET: ${{ steps.ver.outputs.asset }}
         run: |

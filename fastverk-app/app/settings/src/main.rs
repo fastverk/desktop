@@ -162,7 +162,7 @@ impl App {
                 ui.label("host:");
                 ui.text_edit_singleline(&mut self.connect_host);
             });
-            ui.small("blank = default (github.com / gitlab.savvifi.com). For enterprise / self-hosted, e.g. github.acme.com.");
+            ui.small("blank = default (github.com / gitlab.com). For enterprise / self-hosted, e.g. github.acme.com.");
         }
         if self.connect_provider == "buildbuddy" {
             ui.horizontal(|ui| {
