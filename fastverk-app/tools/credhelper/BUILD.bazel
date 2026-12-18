@@ -1,5 +1,5 @@
 """fastverk universal Bazel credential helper (config-driven, lifted from
-aion). Resolves auth headers from the connection registry + OS keychain
+gnomon). Resolves auth headers from the connection registry + OS keychain
 via //app/core:fvkit. Replaces the gh-cred-helper.sh / glab shell scripts;
 wired into the generated ~/.bazelrc as a single unscoped
 --credential_helper.
@@ -27,17 +27,17 @@ rust_test(
 
 exports_files(["cred_helper.rs"])
 
-# ─── Release artifact: cred-helper layer tar (aion consumption) ───────
+# ─── Release artifact: cred-helper layer tar (gnomon consumption) ───────
 #
 # The owner chose the MINIMAL path: fastverk publishes the cred-helper
 # binaries + this linux/amd64 layer tar as GitHub Release artifacts. There
-# is NO fastverk OCI image and NO fastverk base image — aion keeps and
+# is NO fastverk OCI image and NO fastverk base image — gnomon keeps and
 # owns its own base image and just drops the fastverk-published cred-helper
 # into the same `/usr/local/bin/cred-helper` (mode 0755).
 #
-# This `pkg_tar` IS the layer-tar release artifact. aion can `http_file`
+# This `pkg_tar` IS the layer-tar release artifact. gnomon can `http_file`
 # it and add it via `oci_image(tars=[...])`, OR `http_file` the raw
-# `cred-helper-linux-amd64` binary and `pkg_tar` it itself — aion's choice.
+# `cred-helper-linux-amd64` binary and `pkg_tar` it itself — gnomon's choice.
 #
 # Build it with the linux/amd64 cross-compile so the binary inside the
 # layer is an x86-64 ELF (the CI image arch), even when built on a mac:
@@ -55,7 +55,7 @@ exports_files(["cred_helper.rs"])
 
 # Layer: the cred-helper binary at the canonical /usr/local/bin path.
 # `remap_paths` rehomes the binary basename (`cred_helper`) to the path
-# aion's bazelrc expects (`cred-helper`, hyphen). mode 0755 so it's
+# gnomon's bazelrc expects (`cred-helper`, hyphen). mode 0755 so it's
 # directly executable by bazel.
 pkg_tar(
     name = "cred_helper_layer",

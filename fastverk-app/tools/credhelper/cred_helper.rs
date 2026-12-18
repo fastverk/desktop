@@ -1,6 +1,6 @@
 //! fastverk universal Bazel credential helper — config-driven.
 //!
-//! Lifted from the aion universal helper
+//! Lifted from the gnomon universal helper
 //! (`infra/ci/cred_helper/cred_helper.rs`) and rebased on fastverk's
 //! connection registry: instead of a compile-time host->env table, it
 //! resolves the auth header for the request host from the persisted
@@ -112,7 +112,7 @@ mod tests {
         assert_eq!(json_escape(r#"a"b\c"#), r#"a\"b\\c"#);
     }
 
-    // The savvi GitLab "Bearer not Private-Token" guarantee and the
+    // The GitLab "Bearer not Private-Token" guarantee and the
     // canonical/alias env naming are covered hermetically (no secret reads,
     // no keychain/env races) in fvkit::connections + fvkit::secretstore
     // tests. The end-to-end respond() path here is just parse + resolve +
