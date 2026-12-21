@@ -49,6 +49,7 @@ async fn main() -> Result<()> {
   apply COMMAND.pb\n\
   register REQUEST ID HOST NAMESPACE NAME EXISTING_CLONE\n\
   clone REQUEST ID HOST NAMESPACE NAME CLONE_URL\n\
+  relocate REQUEST ID EXPECTED_PATH EXPECTED_HEAD\n\
   project REQUEST ID EXPECTED_REVISION RETENTION_SECONDS [REPO ...]\n\
   provision REQUEST WORKSPACE PROJECT [REPO=BASE_REVISION ...]\n\
   lease REQUEST WORKSPACE OWNER EXPECTED_REVISION GENERATION TTL_SECONDS\n\
@@ -57,7 +58,8 @@ async fn main() -> Result<()> {
   collect REQUEST WORKSPACE EXPECTED_REVISION\n\
 Append --protobuf for an encoded response. Watch prints human-readable snapshots.\n\
 REQUEST is a caller-chosen idempotency key; retry the identical command to resume.\n\
-No command moves existing repositories, force-removes content, or pushes Git refs."
+Relocate moves only an eligible registered primary repo to its canonical path.\n\
+No command force-removes content or pushes Git refs."
         );
         return Ok(());
     }
@@ -136,6 +138,16 @@ No command moves existing repositories, force-removes content, or pushes Git ref
                     ..Default::default()
                 }),
             }),
+            "relocate" => {
+                if args.len() != 5 {
+                    bail!("expected relocate REQUEST ID EXPECTED_PATH EXPECTED_HEAD");
+                }
+                Action::RelocateRepository(RelocateRepository {
+                    repository_id: arg(&args, 2)?,
+                    expected_path: arg(&args, 3)?,
+                    expected_head: arg(&args, 4)?,
+                })
+            }
             "project" => Action::PutProject(PutProject {
                 expected_revision: number(&args, 3)?,
                 project: Some(ProjectSpec {
