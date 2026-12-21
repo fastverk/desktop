@@ -399,13 +399,26 @@ fn check_links(root: &Path, primary: &Path, from: &Path, to: &Path, repair: bool
             "unexpected linked Git pointer"
         );
         if repair && current != ptr(to) {
-            changes.push((marker, current, ptr(to), meta));
+            changes.push((admin, marker, current, ptr(to), meta));
         }
     }
-    for (marker, old, new, meta) in changes {
+    for (admin, marker, old, new, meta) in changes {
         let wt = marker.parent().unwrap();
         idle(wt)?;
-        let tmp = wt.join(format!(".fv-link-{}", std::process::id()));
+        // Keep incomplete writes out of the linked checkout. The writer lock
+        // serializes this reserved path across retries and daemon restarts.
+        let tmp = admin.join("fastverk-relocation-gitfile.tmp");
+        if exists(&tmp)? {
+            let pending = fs::symlink_metadata(&tmp)?;
+            anyhow::ensure!(
+                pending.is_file()
+                    && pending.nlink() == 1
+                    && pending.uid() == meta.uid()
+                    && pending.mode() & 0o022 == 0,
+                "unsafe temporary gitfile"
+            );
+            fs::remove_file(&tmp)?;
+        }
         let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         file.set_permissions(meta.permissions())?;
         file.write_all(new.as_bytes())?;
@@ -416,6 +429,7 @@ fn check_links(root: &Path, primary: &Path, from: &Path, to: &Path, repair: bool
         );
         fs::rename(&tmp, &marker)?;
         File::open(wt)?.sync_all()?;
+        File::open(&admin)?.sync_all()?;
     }
     Ok(())
 }

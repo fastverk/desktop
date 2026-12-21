@@ -801,6 +801,11 @@ fn linked_retry_after_rename_preserves_index_and_local_files() {
             fs::rename(&source, &dest).unwrap();
             if interruption == 2 {
                 fs::write(
+                    dest.join(".git/worktrees/task/fastverk-relocation-gitfile.tmp"),
+                    "partially written gitdir",
+                )
+                .unwrap();
+                fs::write(
                     peer.join(".git"),
                     format!(
                         "gitdir: {}\n",
@@ -823,6 +828,9 @@ fn linked_retry_after_rename_preserves_index_and_local_files() {
             fs::read(dest.join(".git/worktrees/peer/index")).unwrap(),
             peer_index
         );
+        assert!(!dest
+            .join(".git/worktrees/task/fastverk-relocation-gitfile.tmp")
+            .exists());
         assert_eq!(commit(&peer, "HEAD").unwrap(), r.expected_head);
         assert_eq!(commit(&wt, "HEAD").unwrap(), r.expected_head);
         assert_eq!(git(&wt, &["show", ":README"]).unwrap(), "staged");
