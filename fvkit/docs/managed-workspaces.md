@@ -167,3 +167,36 @@ snapshot/watch/reconnect and durable mutation. Run:
 cargo test -p fvkit-core -p fvd
 bazel test //...
 ```
+
+## Relocate a registered repository
+
+`fv-workspace relocate REQUEST REPO_ID EXPECTED_PATH EXPECTED_HEAD` places an
+eligible primary checkout at `repos/<host>/<namespace>/<repo>/`. Take the
+current absolute path from the workspace snapshot and the full commit from Git.
+It moves the directory on the same filesystem; repository and project IDs,
+local refs and stashes are not replaced. The destination must not exist.
+Use a maintenance window, and check for consumers that refer to the old
+absolute path. This operation does not rewrite editor settings or shell
+scripts.
+
+The primary must be idle and clean, including ignored content. Idle unmanaged
+linked worktrees under the legacy `worktrees/` root can remain in place.
+Their Git pointers are updated in the transaction. Managed checkout records,
+open handles, submodules, alternate object stores, shallow clones, and custom
+path-sensitive Git settings make a repository ineligible. Check path consumers
+and preserve local state before starting.
+
+The operation journals the inode of the source and marks the repository not
+ready before the no-overwrite rename. If validation fails after the rename,
+it attempts rollback while holding the writer lock. If interrupted, retry exactly the same
+request, including the original path and HEAD. If both paths exist, neither
+exists, or the recorded identity has changed, stop and inspect; do not rename
+paths by hand. The journal switches to schema 2 when the first relocation
+request is saved. Older daemons cannot read schema 2, so keep a compatible
+daemon and do not switch to an older one on that catalog.
+
+To test with a synthetic repo, build both binaries and run
+`bash app/daemon/tests/relocation-smoke.sh target/debug/fvd target/debug/fv-workspace`
+from the `fvkit/` module. The script starts a disposable daemon with an isolated
+config, socket and scheduler disabled. It never contacts a forge or the live
+daemon; it keeps the synthetic logs in the test temp directory for inspection.

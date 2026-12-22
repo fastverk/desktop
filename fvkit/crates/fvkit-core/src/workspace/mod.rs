@@ -10,6 +10,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod relocate;
+
 // Explicit unlock avoids retaining an inherited flock until a concurrently
 // spawned child finishes exec on Unix. Closing only the parent fd is insufficient.
 struct WriterLock(File);
@@ -48,7 +51,7 @@ impl Store {
                 let s =
                     WorkspaceSnapshot::decode(b.as_slice()).context("decode workspace journal")?;
                 anyhow::ensure!(
-                    s.schema_version == 1,
+                    matches!(s.schema_version, 1 | 2),
                     "unsupported journal version {}",
                     s.schema_version
                 );
@@ -123,8 +126,12 @@ impl Store {
             s.operations.len() - 1
         };
         s.operations[i].phase = OperationPhase::Running as i32;
+        // Older daemons must not re-encode a journal containing an unknown action.
+        if matches!(command.action, Some(Action::RelocateRepository(_))) {
+            s.schema_version = 2;
+        }
         self.save(&mut s)?;
-        let result = self.execute(&mut s, command.action.context("action required")?);
+        let result = self.execute(&mut s, i, command.action.context("action required")?);
         s.operations[i].phase = if result.is_ok() {
             OperationPhase::Succeeded
         } else {
@@ -137,7 +144,7 @@ impl Store {
         self.save(&mut s)?;
         Ok(s.operations[i].clone())
     }
-    fn execute(&self, s: &mut WorkspaceSnapshot, action: Action) -> Result<()> {
+    fn execute(&self, s: &mut WorkspaceSnapshot, operation: usize, action: Action) -> Result<()> {
         match action {
             Action::RegisterRepository(r) => self.register(s, r),
             Action::PutProject(p) => self.project(s, p),
@@ -145,6 +152,17 @@ impl Store {
             Action::Lease(l) => self.lease(s, l),
             Action::Release(r) => self.release(s, r),
             Action::Collect(c) => self.collect(s, c),
+            Action::RelocateRepository(r) => {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                {
+                    self.relocate(s, operation, r)
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                {
+                    let _ = (operation, r);
+                    anyhow::bail!("repository relocation is unsupported on this platform")
+                }
+            }
         }
     }
     fn register(&self, s: &mut WorkspaceSnapshot, request: RegisterRepository) -> Result<()> {
@@ -967,7 +985,14 @@ fn verify_checkout(r: &Repository, c: &WorkspaceCheckout) -> Result<()> {
 }
 fn idle(path: &Path) -> Result<()> {
     safe_path(path)?;
-    let o = Command::new("lsof")
+    // LaunchAgents and Bazel tests can omit /usr/sbin from PATH on macOS.
+    // Keep the idle gate enabled and resolve the system tool explicitly there.
+    let lsof = if cfg!(target_os = "macos") {
+        "/usr/sbin/lsof"
+    } else {
+        "lsof"
+    };
+    let o = Command::new(lsof)
         .args(["-t", "+D"])
         .arg(path)
         .output()

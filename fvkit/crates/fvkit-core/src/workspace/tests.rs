@@ -538,3 +538,427 @@ fn credential_bearing_urls_never_enter_the_operation_journal() {
     assert!(f.store.apply(command).is_err());
     assert_eq!(f.store.snapshot().unwrap(), before);
 }
+
+// Relocation targets a standalone clone under the managed filesystem;
+// the older fixture's desktop checkout deliberately lives outside it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn relocatable(f: &Fixture) -> (PathBuf, PathBuf, RelocateRepository) {
+    let source = f.store.root.join("legacy/box");
+    fs::create_dir_all(&source).unwrap();
+    git(&source, &["init", "-b", "main"]).unwrap();
+    git(&source, &["config", "user.name", "Workspace Test"]).unwrap();
+    git(
+        &source,
+        &["config", "user.email", "workspace@example.invalid"],
+    )
+    .unwrap();
+    git(
+        &source,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/box.git",
+        ],
+    )
+    .unwrap();
+    fs::write(source.join("README"), "base\n").unwrap();
+    fs::write(source.join(".gitignore"), "generated\n").unwrap();
+    git(&source, &["add", "."]).unwrap();
+    git(&source, &["commit", "-m", "base"]).unwrap();
+    let request = RelocateRepository {
+        repository_id: "box".into(),
+        expected_path: text(&source).unwrap(),
+        expected_head: commit(&source, "HEAD").unwrap(),
+    };
+    f.ok(
+        "register-box",
+        Action::RegisterRepository(RegisterRepository {
+            repository: Some(Repository {
+                id: request.repository_id.clone(),
+                host: "github.com".into(),
+                namespace: "example".into(),
+                name: "box".into(),
+                path: request.expected_path.clone(),
+                ..Default::default()
+            }),
+        }),
+    );
+    (
+        source,
+        f.store.root.join("repos/github.com/example/box"),
+        request,
+    )
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn relocates_standalone_repo_without_changing_refs_and_retries() {
+    let f = Fixture::new();
+    let (source, dest, r) = relocatable(&f);
+    let refs = git(&source, &["show-ref"]).unwrap();
+    let op = f.ok("move-box", Action::RelocateRepository(r.clone()));
+    assert!(!source.exists());
+    assert_eq!(git(&dest, &["show-ref"]).unwrap(), refs);
+    assert_eq!(commit(&dest, "HEAD").unwrap(), r.expected_head);
+    let s = f.store.snapshot().unwrap();
+    assert_eq!(s.schema_version, 2);
+    let repo = repo(&s, "box").unwrap();
+    assert_eq!(repo.path, text(&dest).unwrap());
+    assert_eq!(f.ok("move-box", Action::RelocateRepository(r.clone())), op);
+    let mut changed = r;
+    changed.expected_head = "0".repeat(40);
+    assert!(f
+        .store
+        .apply(WorkspaceCommand {
+            request_id: "move-box".into(),
+            action: Some(Action::RelocateRepository(changed)),
+        })
+        .is_err());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn relocation_blocks_stale_dirty_ignored_and_occupied_destinations() {
+    let f = Fixture::new();
+    let (source, dest, r) = relocatable(&f);
+    let mut changed = r.clone();
+    changed.expected_head = "0".repeat(40);
+    assert!(f
+        .apply("stale-head", Action::RelocateRepository(changed))
+        .detail
+        .contains("HEAD changed"));
+    fs::write(source.join("README"), "uncommitted\n").unwrap();
+    assert!(f
+        .apply("dirty", Action::RelocateRepository(r.clone()))
+        .detail
+        .contains("tracked edits"));
+    git(&source, &["checkout", "--", "README"]).unwrap();
+    fs::write(source.join("generated"), "ignored\n").unwrap();
+    assert!(f
+        .apply("ignored", Action::RelocateRepository(r.clone()))
+        .detail
+        .contains("ignored files"));
+    fs::remove_file(source.join("generated")).unwrap();
+    fs::create_dir_all(&dest).unwrap();
+    assert!(f
+        .apply("occupied", Action::RelocateRepository(r.clone()))
+        .detail
+        .contains("destination already exists"));
+    assert!(source.exists());
+    assert!(dest.exists());
+    assert_eq!(
+        repo(&f.store.snapshot().unwrap(), "box").unwrap().path,
+        r.expected_path
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn relocation_blocks_linked_worktree_and_open_consumer() {
+    let f = Fixture::new();
+    let (source, dest, r) = relocatable(&f);
+    let linked = f.dir.join("external-worktree");
+    git(
+        &source,
+        &["worktree", "add", "--detach", &text(&linked).unwrap()],
+    )
+    .unwrap();
+    assert!(f
+        .apply("linked", Action::RelocateRepository(r.clone()))
+        .detail
+        .contains("Git worktrees"));
+    git(&source, &["worktree", "remove", &text(&linked).unwrap()]).unwrap();
+    let _held = File::open(source.join("README")).unwrap();
+    assert!(f
+        .apply("open", Action::RelocateRepository(r))
+        .detail
+        .contains("active processes"));
+    assert!(source.exists());
+    assert!(!dest.exists());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn journal_relocation(f: &Fixture, source: &Path, dest: &Path, r: RelocateRepository) {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(source).unwrap();
+    let mut s = f.store.snapshot().unwrap();
+    s.schema_version = 2;
+    s.repositories
+        .iter_mut()
+        .find(|item| item.id == "box")
+        .unwrap()
+        .ready = false;
+    s.operations.push(WorkspaceOperation {
+        id: "resume-move".into(),
+        command: Some(WorkspaceCommand {
+            request_id: "resume-move".into(),
+            action: Some(Action::RelocateRepository(r)),
+        }),
+        phase: OperationPhase::Running as i32,
+        relocation_intent: Some(RelocationIntent {
+            source: text(source).unwrap(),
+            destination: text(dest).unwrap(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }),
+        ..Default::default()
+    });
+    f.store.save(&mut s).unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn relocation_recovers_after_interrupted_rename_without_adopting_replacement() {
+    let f = Fixture::new();
+    let (source, dest, r) = relocatable(&f);
+    journal_relocation(&f, &source, &dest, r.clone());
+    fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    fs::rename(&source, &dest).unwrap();
+    let real_repo = f.dir.join("moved-aside");
+    fs::rename(&dest, &real_repo).unwrap();
+    fs::create_dir(&dest).unwrap();
+    assert!(f
+        .apply("resume-move", Action::RelocateRepository(r.clone()))
+        .detail
+        .contains("identity changed"));
+    assert!(repo(&f.store.snapshot().unwrap(), "box").is_err());
+    fs::remove_dir(&dest).unwrap();
+    fs::rename(&real_repo, &dest).unwrap();
+    f.ok("resume-move", Action::RelocateRepository(r));
+    assert_eq!(
+        repo(&f.store.snapshot().unwrap(), "box").unwrap().path,
+        text(&dest).unwrap()
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn relocation_recovers_when_interrupted_before_rename() {
+    let f = Fixture::new();
+    let (source, dest, r) = relocatable(&f);
+    journal_relocation(&f, &source, &dest, r.clone());
+    f.ok("resume-move", Action::RelocateRepository(r));
+    assert!(!source.exists());
+    assert!(dest.join(".git").is_dir());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn relocation_blocks_git_operation_and_escaping_reentry_link() {
+    let f = Fixture::new();
+    let (source, dest, mut r) = relocatable(&f);
+    fs::write(source.join(".git/MERGE_HEAD"), &r.expected_head).unwrap();
+    assert!(f
+        .apply("in-progress", Action::RelocateRepository(r.clone()))
+        .detail
+        .contains("Git operation in progress"));
+    fs::remove_file(source.join(".git/MERGE_HEAD")).unwrap();
+    std::os::unix::fs::symlink("../box/README", source.join("reentry")).unwrap();
+    git(&source, &["add", "reentry"]).unwrap();
+    git(
+        &source,
+        &["commit", "-m", "relative link leaves and reenters repo"],
+    )
+    .unwrap();
+    r.expected_head = commit(&source, "HEAD").unwrap();
+    assert!(f
+        .apply("escape", Action::RelocateRepository(r))
+        .detail
+        .contains("escaping symlink"));
+    assert!(source.exists());
+    assert!(!dest.exists());
+}
+
+#[test]
+fn linked_retry_after_rename_preserves_index_and_local_files() {
+    for interruption in 0..=2 {
+        let f = Fixture::new();
+        let (source, dest, r) = relocatable(&f);
+        let wt = f.store.root.join("worktrees/task");
+        git(
+            &source,
+            &["worktree", "add", "--detach", &text(&wt).unwrap()],
+        )
+        .unwrap();
+        fs::write(wt.join("README"), "staged").unwrap();
+        git(&wt, &["add", "README"]).unwrap();
+        fs::write(wt.join("README"), "unstaged").unwrap();
+        fs::write(wt.join("generated"), "ignored").unwrap();
+        fs::write(wt.join("local"), "new").unwrap();
+        let index = source.join(".git/worktrees/task/index");
+        let bytes = fs::read(&index).unwrap();
+        let peer = f.store.root.join("worktrees/peer");
+        git(
+            &source,
+            &["worktree", "add", "--detach", &text(&peer).unwrap()],
+        )
+        .unwrap();
+        let peer_index = fs::read(source.join(".git/worktrees/peer/index")).unwrap();
+        if interruption > 0 {
+            journal_relocation(&f, &source, &dest, r.clone());
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::rename(&source, &dest).unwrap();
+            if interruption == 2 {
+                fs::write(
+                    dest.join(".git/worktrees/task/fastverk-relocation-gitfile.tmp"),
+                    "partially written gitdir",
+                )
+                .unwrap();
+                fs::write(
+                    peer.join(".git"),
+                    format!(
+                        "gitdir: {}\n",
+                        text(&dest.join(".git/worktrees/peer")).unwrap()
+                    ),
+                )
+                .unwrap();
+            }
+        }
+        let op = f.ok("resume-move", Action::RelocateRepository(r.clone()));
+        assert_eq!(
+            op,
+            f.ok("resume-move", Action::RelocateRepository(r.clone()))
+        );
+        assert_eq!(
+            fs::read(dest.join(".git/worktrees/task/index")).unwrap(),
+            bytes
+        );
+        assert_eq!(
+            fs::read(dest.join(".git/worktrees/peer/index")).unwrap(),
+            peer_index
+        );
+        assert!(!dest
+            .join(".git/worktrees/task/fastverk-relocation-gitfile.tmp")
+            .exists());
+        assert_eq!(commit(&peer, "HEAD").unwrap(), r.expected_head);
+        assert_eq!(commit(&wt, "HEAD").unwrap(), r.expected_head);
+        assert_eq!(git(&wt, &["show", ":README"]).unwrap(), "staged");
+        for (name, expected) in [
+            ("README", "unstaged"),
+            ("generated", "ignored"),
+            ("local", "new"),
+        ] {
+            assert_eq!(fs::read_to_string(wt.join(name)).unwrap(), expected);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn linked_post_rename_validation_failure_rolls_back() {
+    let f = Fixture::new();
+    let (source, dest, request) = relocatable(&f);
+    let wt = f.store.root.join("worktrees/task");
+    git(
+        &source,
+        &["worktree", "add", "--detach", &text(&wt).unwrap()],
+    )
+    .unwrap();
+    journal_relocation(&f, &source, &dest, request.clone());
+    fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    fs::rename(&source, &dest).unwrap();
+    fs::write(dest.join("README"), "late edit").unwrap();
+
+    let result = f.apply("resume-move", Action::RelocateRepository(request.clone()));
+    assert!(
+        result.detail.contains("relocation rolled back"),
+        "{}",
+        result.detail
+    );
+    assert!(result.relocation_intent.is_none());
+    assert!(!dest.exists());
+    assert_eq!(
+        fs::read_to_string(source.join("README")).unwrap(),
+        "late edit"
+    );
+    assert_eq!(commit(&wt, "HEAD").unwrap(), request.expected_head);
+    git(&source, &["restore", "README"]).unwrap();
+    f.ok("resume-move", Action::RelocateRepository(request));
+    assert!(dest.exists());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn linked_rollback_and_retry() {
+    let f = Fixture::new();
+    let (source, dest, r) = relocatable(&f);
+    let wt = f.store.root.join("worktrees/task");
+    git(
+        &source,
+        &["worktree", "add", "--detach", &text(&wt).unwrap()],
+    )
+    .unwrap();
+    let ptr = fs::read(wt.join(".git")).unwrap();
+    journal_relocation(&f, &source, &dest, r.clone());
+    let snap = f.store.snapshot().unwrap();
+    let intent = snap
+        .operations
+        .last()
+        .unwrap()
+        .relocation_intent
+        .as_ref()
+        .unwrap();
+    fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    fs::rename(&source, &dest).unwrap();
+    fs::write(
+        wt.join(".git"),
+        format!(
+            "gitdir: {}\n",
+            text(&dest.join(".git/worktrees/task")).unwrap()
+        ),
+    )
+    .unwrap();
+    assert_eq!(commit(&wt, "HEAD").unwrap(), r.expected_head);
+    relocate::rollback_pending(&f.store.root, intent).unwrap();
+    relocate::rollback_pending(&f.store.root, intent).unwrap();
+    assert_eq!(fs::read(wt.join(".git")).unwrap(), ptr);
+    assert_eq!(commit(&wt, "HEAD").unwrap(), r.expected_head);
+    f.ok("resume-move", Action::RelocateRepository(r.clone()));
+    assert_eq!(commit(&wt, "HEAD").unwrap(), r.expected_head);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn linked_rejects_leased_repository() {
+    let f = Fixture::new();
+    let (source, dest, r) = relocatable(&f);
+    f.ok(
+        "box-project",
+        Action::PutProject(PutProject {
+            project: Some(ProjectSpec {
+                id: "box-project".into(),
+                repository_ids: vec!["box".into()],
+                ..Default::default()
+            }),
+            expected_revision: 0,
+        }),
+    );
+    f.ok(
+        "create",
+        Action::Provision(ProvisionWorkspace {
+            id: "box-task".into(),
+            project_id: "box-project".into(),
+            display_name: "test".into(),
+            inputs: vec![RepositoryInput {
+                repository_id: "box".into(),
+                base_revision: "main".into(),
+            }],
+        }),
+    );
+    f.ok(
+        "lease-box",
+        Action::Lease(LeaseWorkspace {
+            workspace_id: "box-task".into(),
+            owner: "test".into(),
+            expected_revision: f.workspace().revision,
+            ttl_seconds: 60,
+            ..Default::default()
+        }),
+    );
+    assert!(f
+        .apply("blocked", Action::RelocateRepository(r))
+        .detail
+        .contains("registered workspaces"));
+    assert!(source.exists() && !dest.exists());
+}
